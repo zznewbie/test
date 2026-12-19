@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>스위처 컨트롤러</title>
+<style>
+  :root { --bg:#111214; --card:#1c1d21; --line:#2c2e33; --text:#f2f2f3; --muted:#8b8e96; --on:#f5c542; --off:#3a3d44; --accent:#4fb3d9; --err:#ff6b6b; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif; padding:env(safe-area-inset-top) 16px 32px; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:20px 0 12px; }
+  h1 { font-size:22px; margin:0; }
+  .status { font-size:13px; color:var(--muted); display:flex; align-items:center; gap:6px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--off); }
+  .dot.ok { background:#4cd27a; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; }
+  .card h2 { font-size:15px; margin:0 0 12px; color:var(--muted); font-weight:600; }
+  button { font:inherit; border:0; border-radius:12px; padding:14px; color:var(--text); background:var(--off); width:100%; cursor:pointer; }
+  button:active { transform:scale(.98); }
+  button:disabled { opacity:.4; }
+  .primary { background:var(--accent); color:#071a22; font-weight:700; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .sw-label { font-weight:700; margin-bottom:8px; }
+  .on { background:var(--on); color:#2a2000; font-weight:700; }
+  .info { display:flex; justify-content:space-between; font-size:14px; color:var(--muted); padding:4px 0; }
+  .info b { color:var(--text); font-weight:600; }
+  select, input[type=time] { font:inherit; width:100%; padding:12px; border-radius:12px; border:1px solid var(--line); background:#14151a; color:var(--text); margin-bottom:10px; }
+  .note { font-size:12px; color:var(--muted); margin:8px 0 0; }
+  #log { font:12px/1.4 ui-monospace, Menlo, monospace; color:var(--muted); white-space:pre-wrap; max-height:160px; overflow:auto; }
+  .err { color:var(--err); }
+  .warn { background:#2a2312; border-color:#4a3c16; }
+</style>
+</head>
+<body>
+<header>
+  <h1>스위처</h1>
+  <div class="status"><span class="dot" id="dot"></span><span id="statusText">연결 안 됨</span></div>
+</header>
+
+<div class="card" id="noBt" hidden>
+  <p class="err" style="margin:0">이 브라우저는 블루투스를 지원하지 않아요. 아이폰에서는 <b>Bluefy</b> 앱으로 이 페이지를 열어주세요.</p>
+</div>
+
+<div class="card">
+  <button class="primary" id="connectBtn">스위치 연결</button>
+  <p class="note">연결 전에 예전 폰의 I/O 앱과 nRF Connect 연결을 끊어주세요. 스위치는 한 번에 한 기기만 연결돼요.</p>
+</div>
+
+<div class="card">
+  <h2>스위치</h2>
+  <div class="sw-label">상단</div>
+  <div class="row" style="margin-bottom:16px">
+    <button class="cmd on" data-cmd="0" disabled>켜기</button>
+    <button class="cmd" data-cmd="1" disabled>끄기</button>
+  </div>
+  <div class="sw-label">하단</div>
+  <div class="row">
+    <button class="cmd on" data-cmd="2" disabled>켜기</button>
+    <button class="cmd" data-cmd="3" disabled>끄기</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>기기 정보</h2>
+  <div class="info"><span>이름</span><b id="devName">-</b></div>
+  <div class="info"><span>배터리</span><b id="battery">-</b></div>
+  <div class="info"><span>스위치 시계</span><b id="devTime">-</b></div>
+  <button id="refreshBtn" disabled style="margin-top:10px">새로고침</button>
+</div>
+
+<div class="card warn">
+  <h2>예약 (실험 기능)</h2>
+  <select id="schedAction">
+    <option value="0">상단 켜기</option>
+    <option value="1">상단 끄기</option>
+    <option value="2">하단 켜기</option>
+    <option value="3">하단 끄기</option>
+  </select>
+  <input type="time" id="schedTime">
+  <button id="schedBtn" disabled>오늘 이 시각에 예약</button>
+  <p class="note">기존 앱의 로그를 바탕으로 만든 기능이라 아직 검증 중이에요. 오늘 한 번만 실행되는 예약이고, 보내면 스위치 시계도 현재 시각으로 맞춰져요. 기존 예약을 덮어쓸 수 있어요.</p>
+</div>
+
+<div class="card">
+  <h2>기록</h2>
+  <div id="log"></div>
+</div>
+
+<script>
+const uuid16 = (h) => `0000${h}-0000-1000-8000-00805f9b34fb`;
+const SVC_BATTERY = uuid16('150a'), CH_BATTERY = uuid16('15aa');
+const SVC_SWITCH  = uuid16('150b'), CH_SWITCH  = uuid16('15ba');
+const SVC_TIME    = uuid16('150c'), CH_SCHED   = uuid16('15ca'), CH_CLOCK = uuid16('35ca');
+
+let device = null, server = null, chars = {};
+const $ = (id) => document.getElementById(id);
+const pad = (n) => String(n).padStart(2, '0');
+const hex = (arr) => [...arr].map(b => pad(b.toString(16)).toUpperCase()).join(' ');
+
+function log(msg, isErr) {
+  const t = new Date();
+  const line = document.createElement('div');
+  line.textContent = `${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())} ${msg}`;
+  if (isErr) line.className = 'err';
+  $('log').prepend(line);
+}
+
+function setConnected(ok) {
+  $('dot').classList.toggle('ok', ok);
+  $('statusText').textContent = ok ? '연결됨' : '연결 안 됨';
+  $('connectBtn').textContent = ok ? '연결 끊기' : '스위치 연결';
+  document.querySelectorAll('.cmd, #refreshBtn, #schedBtn').forEach(b => b.disabled = !ok);
+}
+
+async function getChar(svc, ch) {
+  const key = svc + ch;
+  if (chars[key]) return chars[key];
+  const s = await server.getPrimaryService(svc);
+  return chars[key] = await s.getCharacteristic(ch);
+}
+
+async function write(svc, ch, bytes) {
+  const c = await getChar(svc, ch);
+  const data = new Uint8Array(bytes);
+  if (c.writeValueWithResponse) await c.writeValueWithResponse(data);
+  else await c.writeValue(data);
+}
+
+async function readBytes(svc, ch) {
+  const c = await getChar(svc, ch);
+  const v = await c.readValue();
+  return new Uint8Array(v.buffer);
+}
+
+async function connect() {
+  if (!navigator.bluetooth) { $('noBt').hidden = false; return; }
+  try {
+    if (!device) {
+      device = await navigator.bluetooth.requestDevice({
+        filters: [{ namePrefix: 'SWITCHER' }],
+        optionalServices: [SVC_BATTERY, SVC_SWITCH, SVC_TIME]
+      });
+      device.addEventListener('gattserverdisconnected', () => {
+        chars = {}; setConnected(false); log('연결이 끊어졌어요');
+      });
+    }
+    log(`${device.name || '스위치'}에 연결 중…`);
+    server = await device.gatt.connect();
+    chars = {};
+    setConnected(true);
+    $('devName').textContent = device.name || '-';
+    log('연결됐어요');
+    refresh();
+  } catch (e) {
+    log('연결 실패: ' + e.message, true);
+  }
+}
+
+async function refresh() {
+  try {
+    const b = await readBytes(SVC_BATTERY, CH_BATTERY);
+    $('battery').textContent = b[0] + '%';
+  } catch (e) { $('battery').textContent = '읽기 실패'; }
+  try {
+    const t = await readBytes(SVC_TIME, CH_CLOCK);
+    $('devTime').textContent = `${pad(t[0])}:${pad(t[1])}:${pad(t[2])}`;
+  } catch (e) { $('devTime').textContent = '읽기 실패'; }
+}
+
+const cmdNames = ['상단 켜기', '상단 끄기', '하단 켜기', '하단 끄기'];
+document.querySelectorAll('.cmd').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const cmd = Number(btn.dataset.cmd);
+    try {
+      await write(SVC_SWITCH, CH_SWITCH, [cmd]);
+      log(`${cmdNames[cmd]} 보냄`);
+    } catch (e) { log(`${cmdNames[cmd]} 실패: ${e.message}`, true); }
+  });
+});
+
+$('schedBtn').addEventListener('click', async () => {
+  const v = $('schedTime').value;
+  if (!v) { log('예약 시각을 골라주세요', true); return; }
+  const [H, M] = v.split(':').map(Number);
+  const action = Number($('schedAction').value);
+  const now = new Date();
+  const wd = (now.getDay() + 6) % 7; // 월=0 … 일=6
+  const bytes = [0x00, action, wd, wd, H, M, 0x00, 0x00, now.getHours(), now.getMinutes(), now.getSeconds()];
+  try {
+    await write(SVC_TIME, CH_SCHED, bytes);
+    log(`예약 보냄: ${pad(H)}:${pad(M)} ${cmdNames[action]} [${hex(bytes)}]`);
+    refresh();
+  } catch (e) { log('예약 실패: ' + e.message, true); }
+});
+
+$('connectBtn').addEventListener('click', () => {
+  if (server && server.connected) device.gatt.disconnect();
+  else connect();
+});
+$('refreshBtn').addEventListener('click', refresh);
+
+(() => {
+  const d = new Date(Date.now() + 2 * 60000);
+  $('schedTime').value = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (!navigator.bluetooth) $('noBt').hidden = false;
+})();
+</script>
+</body>
+</html>
