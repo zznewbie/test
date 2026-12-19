@@ -92,6 +92,7 @@ const uuid16 = (h) => `0000${h}-0000-1000-8000-00805f9b34fb`;
 const SVC_BATTERY = uuid16('150a'), CH_BATTERY = uuid16('15aa');
 const SVC_SWITCH  = uuid16('150b'), CH_SWITCH  = uuid16('15ba');
 const SVC_TIME    = uuid16('150c'), CH_SCHED   = uuid16('15ca'), CH_CLOCK = uuid16('35ca');
+const SVC_INFO    = uuid16('150e'), CH_SETTIME = uuid16('45ea');
 
 let device = null, server = null, chars = {};
 const $ = (id) => document.getElementById(id);
@@ -139,7 +140,7 @@ async function connect() {
     if (!device) {
       device = await navigator.bluetooth.requestDevice({
         filters: [{ namePrefix: 'SWITCHER' }],
-        optionalServices: [SVC_BATTERY, SVC_SWITCH, SVC_TIME]
+        optionalServices: [SVC_BATTERY, SVC_SWITCH, SVC_TIME, SVC_INFO]
       });
       device.addEventListener('gattserverdisconnected', () => {
         chars = {}; setConnected(false); log('연결이 끊어졌어요');
@@ -151,10 +152,21 @@ async function connect() {
     setConnected(true);
     $('devName').textContent = device.name || '-';
     log('연결됐어요');
+    await syncTime();
     refresh();
   } catch (e) {
     log('연결 실패: ' + e.message, true);
   }
+}
+
+// 예전 앱이 연결 직후 보내던 시간 맞춤 명령 (요일[월=0], 시, 분)
+async function syncTime() {
+  const now = new Date();
+  const bytes = [(now.getDay() + 6) % 7, now.getHours(), now.getMinutes()];
+  try {
+    await write(SVC_INFO, CH_SETTIME, bytes);
+    log(`시간 맞춤 보냄 [${hex(bytes)}]`);
+  } catch (e) { log('시간 맞춤 실패: ' + e.message, true); }
 }
 
 async function refresh() {
@@ -188,6 +200,7 @@ $('schedBtn').addEventListener('click', async () => {
   const wd = (now.getDay() + 6) % 7; // 월=0 … 일=6
   const bytes = [0x00, action, wd, wd, H, M, 0x00, 0x00, now.getHours(), now.getMinutes(), now.getSeconds()];
   try {
+    await syncTime();
     await write(SVC_TIME, CH_SCHED, bytes);
     log(`예약 보냄: ${pad(H)}:${pad(M)} ${cmdNames[action]} [${hex(bytes)}]`);
     refresh();
